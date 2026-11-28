@@ -59,5 +59,10 @@ def l1_inverse_depth_loss(render_depth, alpha, target_inv_depth, mask=None):
 
     Hint: there are several divisions in this function; clamping (`tensor.clamp(min=...)`) avoids dividing by 0.
     """
-    # TODO: write your implementation here (see the docstring above)
-    raise NotImplementedError("TODO")
+    surface_depth = render_depth / alpha.clamp(min=1e-6)       # accumulated depth -> depth of the visible surface ("ED")
+    render_inv_depth = 1.0 / surface_depth.clamp(min=1e-2)     # gsplat's default near plane: inverse depth at most 100
+    err = (render_inv_depth - target_inv_depth).abs()
+    if mask is None:
+        return err.mean()
+    mask = mask.to(err.dtype)
+    return (err * mask).sum() / mask.sum().clamp(min=1.0)

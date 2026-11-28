@@ -328,7 +328,7 @@ check("no memory growth at a fixed number of Gaussians", t_memory)
 
 
 def t_dynamic_shapes():
-    """3DGS training changes tensor lengths at every step (number of tile intersections, visible Gaussians). torch < 2.15 on MPS
+    """3DGS training changes tensor lengths at every step (number of tile intersections, visible Gaussians). torch <= 2.13 on MPS
     keeps memory for every new length in these ops (unbounded): check the installed torch does not."""
     if not compat.is_mps():
         return "n/a on CUDA"
@@ -357,7 +357,7 @@ def t_fallback():
         return "n/a on CUDA"
     expect(os.environ.get("PYTORCH_ENABLE_MPS_FALLBACK", "0") in ("0", ""),
            "PYTORCH_ENABLE_MPS_FALLBACK is set: unsupported ops would silently run on the CPU")
-    return "PYTORCH_ENABLE_MPS_FALLBACK is off: every op above ran on MPS (an unsupported op raises); explicit CPU use: matrix_exp (3x3), part2 float64 fit"
+    return "PYTORCH_ENABLE_MPS_FALLBACK is off: every op above ran on MPS (an unsupported op raises); explicit CPU use: part2 float64 fit"
 
 
 check("no silent CPU fallback", t_fallback)

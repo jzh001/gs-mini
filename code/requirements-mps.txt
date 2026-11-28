@@ -8,7 +8,8 @@
 #   python check_setup_mps.py
 #
 # Tested on: Mac M4 Pro, macOS 27.2, Python 3.12.13 (= Colab runtime 2026.07), torch 2.15.0.
-# torch must be >= 2.15 on MPS: 2.8 - 2.12 leak memory on every new tensor length (sort, nonzero, unique_consecutive, indexing)
+# torch <= 2.13 on MPS leaks memory on every new tensor length (sort, unique_consecutive, indexing) and lacks matrix_exp;
+# 2.14.1 fixes both but only 2.15.0 was run end to end
 # and run a 24 GB Mac out of memory after ~1400 Part 1 steps. (Colab keeps its own torch 2.11 + CUDA: nothing changes there.)
 torch==2.15.0
 torchvision==0.29.2

@@ -24,8 +24,9 @@ mkdir -p data && for p in 1 2 3 4; do tar xzf ../data_archives/part$p.tar.gz -C 
 python check_setup_mps.py                                     # -> "Everything is set up!"
 ```
 
-- **Use torch ≥ 2.15 on the Mac** (pinned). torch 2.8–2.12 on MPS leak memory for every new tensor length in sort/argsort,
-  `nonzero`, `unique_consecutive` and indexing. 3DGS hits that at every step, and Part 1 ran a 24 GB Mac out of memory after
+- **Use torch ≥ 2.15 on the Mac** (pinned). torch ≤ 2.13 on MPS leaks memory for every new tensor length in sort,
+  `unique_consecutive` and indexing (2.12 cannot free it at all; 2.13 only on `empty_cache()`), and lacks `matrix_exp`. 2.14.1 fixes
+  both, but only 2.15.0 was run end to end. 3DGS hits that at every step, and Part 1 ran a 24 GB Mac out of memory after
   ~1400 steps. Colab keeps its own torch 2.11 + CUDA, which is not affected.
 - Do not install the original `gsplat` in this environment (mpsplat installs itself as the `gsplat` package).
 - Leave `PYTORCH_ENABLE_MPS_FALLBACK` unset (otherwise unsupported ops would silently run on the CPU).
@@ -87,7 +88,7 @@ corrects them in memory and changes nothing else:
 | 3 | projection backward does not skip culled Gaussians (CUDA returns early when `radii <= 0`) | **NaN gradients for Gaussians behind the camera**, which poison them through Adam. On Part 1 this capped the run at PSNR ~18 at step 1750 (fixed: 23.8). | `projection.py`: culled Gaussians get zero gradient, as on CUDA |
 | 4 | projection backward returns no camera-pose (`viewmats`) gradient | `--pose-opt` and test-time pose refinement silently do nothing | `projection.py` adds it (forward values unchanged; NaN-safe for Gaussians at camera depth ≈ 0) |
 | 5 | `DefaultStrategy` "fixes" gsplat 1.5.3's opacity-reset test | MPS would reset opacities; CUDA never does (below) | `strategy153.py`: the 1.5.3 code, verbatim |
-| 6 | (PyTorch < 2.15 on MPS) memory leak on changing tensor lengths | out of memory after ~1400 Part 1 steps | require torch ≥ 2.15 (`activate()` warns, `check_setup_mps.py` fails) |
+| 6 | (PyTorch ≤ 2.13 on MPS) memory leak on changing tensor lengths; no `matrix_exp` | out of memory after ~1400 Part 1 steps; `--pose-opt` fails | pin torch 2.15.0 (`check_setup_mps.py` fails on older versions) |
 
 **Important, also for CUDA:** gsplat 1.5.3's test reads `if step % self.reset_every == 0 & step > 0:`. Python evaluates that as
 `(step % reset_every == 0) and (0 > 0)`, which is always False. **So the periodic opacity reset described in the README never
@@ -98,7 +99,6 @@ Other MPS limits, handled explicitly:
 
 | issue | handling | numerical effect |
 |---|---|---|
-| `torch.linalg.matrix_exp` not implemented on MPS (`camopt.so3_exp`, 3x3) | computed on the CPU and moved back; autograd flows through | same algorithm, float32; one tiny sync per step with `--pose-opt` |
 | no float64 on MPS (the provided `fit_scale_shift` in `part2/depth_losses.py`) | its inputs are moved to the CPU; the function is unchanged | none (float64, as on CUDA); once per view at start-up |
 | `device="cuda"` defaults in gsmini; `.cuda()` in `render_video.py` | default values replaced by `"mps"` in memory; `.cuda()` → `.to("mps")` | none |
 

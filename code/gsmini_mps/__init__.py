@@ -22,14 +22,13 @@ which calls `activate()` and then runs the script.  `activate()` picks the backe
        becomes "mps";
   torch, for code written for CUDA:
     5. Tensor.cuda() / Module.cuda() move to "mps" (used by part1/render_video.py);
-    6. torch.linalg.matrix_exp of an MPS tensor is computed on the CPU and moved back (MPS does not implement it; used by camopt.so3_exp
-       on 3x3 matrices; autograd flows through);
   the student's part2/depth_losses.py, if the script imports it:
-    7. its PROVIDED fit_scale_shift works in float64, which MPS lacks: its inputs are moved to the CPU (the function itself is unchanged).
+    6. its PROVIDED fit_scale_shift works in float64, which MPS lacks: its inputs are moved to the CPU (the function itself is unchanged).
 
 Unsupported cases raise; there is no silent fallback to the CPU (PYTORCH_ENABLE_MPS_FALLBACK is left off).
-Needs torch >= 2.15 on MPS: earlier versions (2.8 - 2.12 tested) leak memory for every new tensor length in sort / argsort, nonzero,
-unique_consecutive and indexing, which 3DGS training hits at every step (the number of tile intersections changes every step).
+Needs torch 2.15 (requirements-mps.txt; checked by check_setup_mps.py): torch <= 2.13 on MPS leaks memory for every new tensor length
+(sort, unique_consecutive, indexing), which 3DGS training hits at every step; torch <= 2.13 also lacks matrix_exp on MPS (camopt.so3_exp).
+2.14.1 fixes both but was not run end to end.
 """
 from .backend import CHOICES, describe, device, gsplat_flavour, memory_mb, resolve, synchronize  # noqa: F401
 
@@ -46,12 +45,6 @@ def activate(requested="auto", script_dir=None, verbose=True):
         _active = dev
         return dev
     import torch
-
-    if tuple(int(x) for x in torch.__version__.split("+")[0].split(".")[:2]) < (2, 15):
-        import warnings
-        warnings.warn(f"torch {torch.__version__} on MPS leaks memory for every new tensor length in sort/argsort, nonzero, "
-                      "unique_consecutive and indexing (fixed in torch 2.15): training runs out of memory after ~1400 Part 1 steps. "
-                      "Install torch>=2.15 (requirements-mps.txt).")
 
     import gsplat.rendering
     import gsplat.strategy.default as _default
@@ -77,18 +70,13 @@ def activate(requested="auto", script_dir=None, verbose=True):
         self.to("mps", non_blocking=non_blocking, memory_format=memory_format)
     torch.nn.Module.cuda = lambda self, device=None: self.to("mps")
 
-    # 6: matrix_exp on MPS tensors
-    _mexp = torch.linalg.matrix_exp
-    ORIGINAL["matrix_exp"] = _mexp
-    torch.linalg.matrix_exp = lambda A, *a, **k: _mexp(A.cpu(), *a, **k).to(A.device) if A.device.type == "mps" else _mexp(A, *a, **k)
-
-    # 7: float64 fit of part2/depth_losses.py
+    # 6: float64 fit of part2/depth_losses.py
     patched_dl = patch_depth_losses(script_dir) if script_dir else False
 
     _active = "mps"
     if verbose:
         print(f"[gsmini_mps] {describe()}; patched mpsplat (rasterizer, pose gradient, strategy = gsplat 1.5.3), "
-              f"{n} gsmini device defaults -> mps, .cuda() -> mps, matrix_exp on CPU"
+              f"{n} gsmini device defaults -> mps, .cuda() -> mps"
               + (", depth_losses.fit_scale_shift in float64 on CPU" if patched_dl else ""), flush=True)
     return "mps"
 

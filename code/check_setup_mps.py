@@ -26,6 +26,9 @@ res = []
 def imp():
     import torch
     assert sys.version_info >= (3, 10), "need Python >= 3.10"
+    v = tuple(int(x) for x in torch.__version__.split("+")[0].split(".")[:2])
+    assert v >= (2, 15), (f"torch {torch.__version__}: MPS needs torch >= 2.15 (older versions leak memory on every new tensor length, "
+                          "so training runs out of memory): pip install -r requirements-mps.txt")
     return f"python {sys.version.split()[0]}, torch {torch.__version__}"
 res.append(step("import torch", imp))
 

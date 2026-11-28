@@ -7,9 +7,11 @@
 #   pip install -r requirements-mps.txt
 #   python check_setup_mps.py
 #
-# Tested on: Mac M4 Pro, macOS 27.2, Python 3.12.13 (= Colab runtime 2026.07), torch 2.11.0 (= Colab runtime 2026.07).
-torch==2.11.0
-torchvision==0.26.0
+# Tested on: Mac M4 Pro, macOS 27.2, Python 3.12.13 (= Colab runtime 2026.07), torch 2.15.0.
+# torch must be >= 2.15 on MPS: 2.8 - 2.12 leak memory on every new tensor length (sort, nonzero, unique_consecutive, indexing)
+# and run a 24 GB Mac out of memory after ~1400 Part 1 steps. (Colab keeps its own torch 2.11 + CUDA: nothing changes there.)
+torch==2.15.0
+torchvision==0.29.2
 mpsplat @ git+https://github.com/zacsmms/mpsplat.git@5a6bf1b05f67b055135734db10134ae1caabdab1
 jaxtyping==0.3.11
 rich==15.0.0

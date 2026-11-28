@@ -1,7 +1,7 @@
 """Package the project the way the course distributes it, WITHOUT anything MPS-specific, to upload to Google Drive / Colab.
 
     python make_colab_zip.py                          # -> dist/gs-mini-project.zip   (gs.ipynb, the gsplat wheel, code/)
-    python make_colab_zip.py --data ~/Downloads       #    also put part1.tar.gz ... part4.tar.gz (found there) into the zip
+    python make_colab_zip.py --data data_archives     #    also put part1.tar.gz ... part4.tar.gz (found there) into the zip
     python make_colab_zip.py --submission             # -> dist/gs.zip: just code/ (with your changes), for Bruin Learn
 
 Then on Google Drive: unzip so that MyDrive/gs-mini-project/ holds gs.ipynb, code/, the wheel (and the data), open gs.ipynb in

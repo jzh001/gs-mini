@@ -6,3 +6,5 @@ __pycache__/
 *.pyc
 *.tar.gz
 dist/
+.DS_Store
+data_archives/

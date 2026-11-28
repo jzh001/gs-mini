@@ -34,6 +34,8 @@ scene = Scene(a.data)
 splits = a.splits or [s for s in scene.splits if s.startswith("val")]
 train = "train" if "train" in scene.splits else [s for s in scene.splits if s.startswith("train")][0]
 ck = torch.load(os.path.join(a.run, "gaussians.pt"), map_location="cpu")
+if scene.points is None:   # e.g. part4 (no points.npz): Trainer only needs some initial points; they are replaced below
+    scene.init_points = {"xyz": ck["means"][:16].numpy(), "rgb": np.zeros((16, 3), np.uint8)}
 with tempfile.TemporaryDirectory() as d:
     tr = Trainer(scene, Config(train_split=train, eval_splits=splits, sh_degree=a.sh_degree), d)
     for k in tr.g.params:

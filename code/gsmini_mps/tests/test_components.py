@@ -301,7 +301,7 @@ def t_memory():
     with tempfile.TemporaryDirectory() as d:
         cfg = Config(steps=10_000, train_split=TRAIN, eval_splits=EVAL, refine_stop=0.0)   # no densification: N is fixed
         tr = Trainer(scene, cfg, d)
-        mem = []
+        mem, drv = [], []
         order = list(tr.train_ids) * 20
         for step, i in enumerate(order[:400]):
             b = scene.get(i, tr.dev)
@@ -312,13 +312,43 @@ def t_memory():
             for o in tr.opts.values():
                 o.step(); o.zero_grad(set_to_none=True)
             if step % 50 == 49:
-                compat.synchronize(); mem.append(compat.memory_mb()["allocated"])
+                compat.synchronize()
+                if compat.is_mps():           # also what the Metal driver holds (a leak outside the tensor allocator shows here)
+                    torch.mps.empty_cache(); drv.append(torch.mps.driver_allocated_memory() / 2**20)
+                mem.append(compat.memory_mb()["allocated"])
     growth = mem[-1] - mem[1]
     expect(growth < 2.0, f"allocated memory grew by {growth:.1f} MB over 300 steps: {mem}")
-    return f"allocated memory over 400 steps (MB): {[round(x, 1) for x in mem]}"
+    if drv:
+        expect(drv[-1] - drv[1] < 64.0, f"Metal driver memory grew by {drv[-1] - drv[1]:.0f} MB over 300 steps: {drv}")
+    return (f"tensor memory over 400 steps (MB): {[round(x, 1) for x in mem]}"
+            + (f"; driver memory after empty_cache (MB): {[round(x) for x in drv]}" if drv else ""))
 
 
 check("no memory growth at a fixed number of Gaussians", t_memory)
+
+
+def t_dynamic_shapes():
+    """3DGS training changes tensor lengths at every step (number of tile intersections, visible Gaussians). torch < 2.15 on MPS
+    keeps memory for every new length in these ops (unbounded): check the installed torch does not."""
+    if not compat.is_mps():
+        return "n/a on CUDA"
+    x = torch.randint(0, 2**40, (1_200_000,), device="mps", dtype=torch.int64)
+    f = torch.rand(1_200_000, device="mps")
+    ops = {"sort(stable)": lambda n: torch.sort(x[:n], stable=True), "argsort(stable)": lambda n: torch.argsort(x[:n], stable=True),
+           "unique_consecutive": lambda n: torch.unique_consecutive(x[:n] >> 20, return_counts=True),
+           "nonzero": lambda n: torch.where(f[:n] > 0.5), "gather": lambda n: x[:n][torch.arange(n, device="mps").flip(0)]}
+    res = {}
+    for name, op in ops.items():
+        torch.mps.synchronize(); torch.mps.empty_cache(); m0 = torch.mps.driver_allocated_memory()
+        for k in range(20):
+            op(1_000_000 + 997 * k)
+        torch.mps.synchronize(); torch.mps.empty_cache(); res[name] = (torch.mps.driver_allocated_memory() - m0) / 2**20
+    bad = {k: round(v) for k, v in res.items() if v > 16}
+    expect(not bad, f"torch {torch.__version__} leaks on MPS (MB over 20 new lengths): {bad}; use torch >= 2.15")
+    return f"torch {torch.__version__}: no growth over 20 new lengths in {', '.join(res)}"
+
+
+check("no MPS memory leak on changing tensor lengths (torch >= 2.15)", t_dynamic_shapes)
 
 
 # ---------------------------------------------------------------- 8. no silent CPU fallback

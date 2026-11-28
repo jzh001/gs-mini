@@ -13,7 +13,9 @@ which calls `activate()` and then runs the script.  `activate()` picks the backe
     1. rasterize_to_pixels   -> rasterize.py + rasterize_3dgs.metal: gsplat-1.5.3 CUDA semantics (alpha >= 1/255 cut, alpha <= 0.999,
                                 stop at T <= 1e-4), any channel count (RGB+D in one pass; stock mpsplat: 3 channels only, else a slow
                                 and numerically different torch loop);
-    2. fully_fused_projection -> projection.py: adds the camera-pose (viewmats) gradient that mpsplat does not compute (--pose-opt);
+    2. fully_fused_projection -> projection.py: adds the camera-pose (viewmats) gradient that mpsplat does not compute (--pose-opt),
+                                and zeroes the gradients of culled Gaussians like CUDA (mpsplat's Metal backward does not skip them
+                                and returns NaN for Gaussians behind the camera, which poisons them through Adam);
     3. DefaultStrategy.step_post_backward / _update_state -> strategy153.py: verbatim gsplat 1.5.3 (mpsplat changed the opacity reset);
   gsmini (defaults only; no code is replaced):
     4. every `device="cuda"` default argument in gsmini (Trainer, Gaussians, Scene.get / load_aux, Evaluator, CamOpt, DepthModel)
@@ -26,6 +28,8 @@ which calls `activate()` and then runs the script.  `activate()` picks the backe
     7. its PROVIDED fit_scale_shift works in float64, which MPS lacks: its inputs are moved to the CPU (the function itself is unchanged).
 
 Unsupported cases raise; there is no silent fallback to the CPU (PYTORCH_ENABLE_MPS_FALLBACK is left off).
+Needs torch >= 2.15 on MPS: earlier versions (2.8 - 2.12 tested) leak memory for every new tensor length in sort / argsort, nonzero,
+unique_consecutive and indexing, which 3DGS training hits at every step (the number of tile intersections changes every step).
 """
 from .backend import CHOICES, describe, device, gsplat_flavour, memory_mb, resolve, synchronize  # noqa: F401
 
@@ -42,6 +46,12 @@ def activate(requested="auto", script_dir=None, verbose=True):
         _active = dev
         return dev
     import torch
+
+    if tuple(int(x) for x in torch.__version__.split("+")[0].split(".")[:2]) < (2, 15):
+        import warnings
+        warnings.warn(f"torch {torch.__version__} on MPS leaks memory for every new tensor length in sort/argsort, nonzero, "
+                      "unique_consecutive and indexing (fixed in torch 2.15): training runs out of memory after ~1400 Part 1 steps. "
+                      "Install torch>=2.15 (requirements-mps.txt).")
 
     import gsplat.rendering
     import gsplat.strategy.default as _default

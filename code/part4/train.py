@@ -4,6 +4,10 @@
     python part4/train.py --out runs/p4_base                          # the baseline: random initial Gaussians
     python part4/train.py --init file --init-file my_init.npz --out runs/p4_mine   # your own initialisation (npz with xyz [N,3], rgb [N,3] uint8)
 
+Our final run (LiDAR + sky-dome initialisation from make_init.py, LiDAR depth loss, 7000 steps):
+    python part4/make_init.py --sky 50000 --out runs/p4_init/init_lidar_sky.npz
+    python part4/train.py --init file --init-file runs/p4_init/init_lidar_sky.npz --depth-w 0.1 --steps 7000 --out runs/p4_mine
+
 The baseline starts from N points drawn uniformly in a cube around the training cameras (random colours); the cube's half-width is
 `--cube` x the scene scale.  Everything else (what the initial Gaussians are, extra losses, ...) is up to you.
 """
@@ -22,6 +26,9 @@ ap.add_argument("--n-init", type=int, default=300000, help="number of random ini
 ap.add_argument("--cube", type=float, default=1.0, help="random init: half-width of the cube, in units of the scene scale")
 ap.add_argument("--steps", type=int, default=3000)
 ap.add_argument("--seed", type=int, default=0)
+ap.add_argument("--depth-w", type=float, default=0.0, help="weight of the LiDAR inverse-depth L1 loss (0 = off, the baseline)")
+ap.add_argument("--depth-window", type=float, default=0.5, help="LiDAR depth: use the scans within this many seconds of each frame")
+ap.add_argument("--depth-max", type=float, default=40.0, help="LiDAR depth: ignore points farther than this (m)")
 ap.add_argument("--out", required=True)
 a = ap.parse_args()
 
@@ -40,4 +47,30 @@ else:
 cfg = Config(steps=a.steps, train_split=TRAIN, eval_splits=["val_pass2"], seed=a.seed)
 
 
-Trainer(scene, cfg, a.out).train()
+extra_loss = None
+if a.depth_w > 0:
+    # LiDAR depth supervision: per training view, the drive-1 scans taken within --depth-window s of the frame, projected into it
+    # (occlusion-tested, person masks removed).  Computed once; the loss is the inverse-depth L1 of Part 2 at those pixels.
+    import json
+    from part4 import lidar as L
+    times = [f["time"] for f in json.load(open(os.path.join(a.data, "cameras.json")))["frames"]]
+    P, sid, T, scan_time = L.load_scans(a.data)
+    Xw, scan_of_pt = L.scans_to_world(P, sid, T)
+    sparse = {}
+    for i in scene.indices(TRAIN):
+        u, v, z = L.sparse_depth_for_view(Xw, scan_of_pt, scan_time, scene.frames[i], times[i], window=a.depth_window)
+        vi, ui = np.round(v).astype(np.int64), np.round(u).astype(np.int64)
+        keep = z < a.depth_max
+        if scene.masks[i] is not None:
+            keep &= scene.masks[i].numpy()[vi, ui]
+        sparse[i] = (torch.from_numpy(vi[keep]), torch.from_numpy(ui[keep]), torch.from_numpy(1.0 / z[keep]))
+    print(f"LiDAR depth: {np.mean([len(s[2]) for s in sparse.values()]):.0f} points per training view on average")
+
+    def extra_loss(ctx):
+        r = ctx["render"]
+        v, u, inv_t = (t.to(r["depth"].device) for t in sparse[ctx["batch"]["idx"]])
+        surface = r["depth"][v, u] / r["alpha"][v, u].clamp(min=1e-6)    # accumulated depth -> depth of the visible surface
+        l = (1.0 / surface.clamp(min=1e-2) - inv_t).abs().mean()
+        return a.depth_w * l, {"d_l1": l.item()}
+
+Trainer(scene, cfg, a.out, extra_loss=extra_loss).train()

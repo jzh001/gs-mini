@@ -1,0 +1,261 @@
+\documentclass{article}
+\usepackage{graphicx} % Required for inserting images
+\usepackage{amsmath}
+\usepackage{caption}
+\captionsetup[table]{skip=8pt}
+
+\title{CS 163 Gaussian Splatting Mini Project Report}
+\author{Zhiheng Jiang}
+\date{November 2026}
+
+\begin{document}
+
+\maketitle
+
+\paragraph{Hardware and software.} All results in this report were produced on Google Colab with an NVIDIA Tesla T4 GPU (15\,GB), Python 3.12.3, PyTorch 2.11.0 (CUDA 12.8) and the course's precompiled gsplat 1.5.3. Every command is the one given in the project README, run from \texttt{code/}.
+
+\section*{Part 1: Environment and Baseline}
+We set up the environment on Colab and ran \texttt{check\_setup.py}, which printed \texttt{Everything is set up!}. \texttt{gsmini/gs.py} contains the \texttt{Gaussians}, \texttt{render} and \texttt{Trainer} classes which are used to define and train the Gaussian Splatting model. The Gaussians' parameters are created from the initial points with the following code block:
+
+\begin{verbatim}
+init = getattr(scene, "init_points", None) or scene.points
+assert init is not None, \
+    "scene needs points.npz for initialisation"
+self.g = Gaussians(init["xyz"], init["rgb"].astype(np.float32)
+    / 255.0,cfg.sh_degree, device=device)
+\end{verbatim}
+
+The image for a single camera is rendered with the \texttt{render(...)} function. The loss is computed in \texttt{Trainer.train}:
+
+\begin{verbatim}
+loss = (1 - cfg.lambda_ssim) * l1 + cfg.lambda_ssim * ssim_l
+\end{verbatim}
+
+Gaussians are added / removed on the following line:
+
+\begin{verbatim}
+self.strategy.step_post_backward(self.g.params, self.opts,
+    self.state, step, r["info"], packed=False)
+\end{verbatim}
+
+% TODO: replace part1.png and the link below with the T4 model (results_colab_t4/runs/p1_base/splat.ply)
+Figure \ref{fig:part1} shows a screenshot of the Gaussian Splatting. For the full visualization, see \texttt{https://superspl.at/scene/5c4d68e0}. We also rendered a fly-through video with \texttt{part1/render\_video.py --frames 120}.
+
+
+\begin{figure*}
+    \centering
+    \includegraphics[width=0.8\linewidth]{part1.png}
+    \caption{3D Gaussian Splatting of garden image}
+    \label{fig:part1}
+\end{figure*}
+
+We ran the training pipeline provided and the results are in Table \ref{tab:part1}. We obtain the approximate PSNR in the \texttt{README} document.
+
+\begin{table}[h]
+\centering
+\caption{Results for Part 1}
+\label{tab:part1}
+
+\begin{tabular}{lcc}
+\hline
+Metric (24 held-out views) & My Run & README \\
+\hline
+PSNR      & 26.02 & $\approx 26.0$ \\
+SSIM      & 0.804 & -- \\
+LPIPS     & 0.164 & -- \\
+Gaussians & 2.06M & -- \\
+Training time & 768\,s & -- \\
+\hline
+\end{tabular}
+\end{table}
+
+\section*{Part 2: few views and a monocular depth prior}
+We performed the following operations:
+\begin{enumerate}
+    \item Divide the accumulated depth by alpha (clamped at 1e-6) to get the depth of the visible surface.
+    \item Invert it, clamping the depth at 0.01 (gsplat's default near plane) so the inverse depth can't exceed 100.
+    \item Take the absolute difference from the aligned Depth Anything map.
+    \item Average it over the masked pixels, or over all pixels when there's no mask.
+\end{enumerate}
+Mathematically, we define the loss function as follows:
+
+\[
+\begin{aligned}
+R_{x,y} &:= \text{accumulated rendered depth at pixel } (x,y), \\
+\alpha_{x,y} &:= \text{accumulated opacity at pixel } (x,y), \\
+T_{x,y} &:= \text{target inverse depth at pixel } (x,y), \\
+M_{x,y} &:= \text{binary mask, where } M_{x,y}=1 \text{ means the pixel is used}, \\
+D_{x,y} &:= \text{rendered visible-surface depth at pixel } (x,y), \\
+\hat{T}_{x,y} &:= \text{rendered inverse depth at pixel } (x,y).
+\end{aligned}
+\]
+
+\[
+D_{x,y} =
+\frac{R_{x,y}}{\max(\alpha_{x,y}, 10^{-6})}
+\]
+
+\[
+\hat{T}_{x,y} =
+\frac{1}{\max(D_{x,y}, 10^{-2})}
+\]
+
+\[
+\mathcal{L} =
+\begin{cases}
+\displaystyle
+\frac{1}{HW}
+\sum_{x,y}
+\left|\hat{T}_{x,y} - T_{x,y}\right|,
+& \text{if no mask is provided}, \\[1.2em]
+\displaystyle
+\frac{
+\sum_{x,y}
+M_{x,y}
+\left|\hat{T}_{x,y} - T_{x,y}\right|
+}{
+\max\left(\sum_{x,y} M_{x,y}, 1\right)
+},
+& \text{if a mask is provided}.
+\end{cases}
+\]
+
+The implementation passes \texttt{part2/check\_losses.py} (\texttt{ALL TESTS PASSED}). During training, depth maps could be aligned for 8 of the 12 training views; the other four have too few sparse points. We ran both the original baseline without depth loss and with the depth loss, and we show the results in Table \ref{tab:part2}. We see that the depth prior beats the baseline by \textbf{+1.93 dB} PSNR on 39 held-out views, above the required 1.0 dB.
+
+\begin{table}[h]
+\centering
+\caption{Results for Part 2}
+\label{tab:part2}
+
+\begin{tabular}{lcccc}
+\hline
+Run & PSNR & SSIM & LPIPS $\downarrow$ & Gaussians \\
+\hline
+\texttt{p2\_base} (no depth loss) & 17.24 & 0.590 & 0.439 & 353k \\
+\texttt{p2\_l1} (depth prior) & \textbf{19.17} & 0.637 & 0.365 & 361k \\
+\hline
+\end{tabular}
+\end{table}
+
+\section*{Part 3: a better training recipe for a street scene}
+
+We experimented with different arguments for \texttt{code/part3/train.py}, which include \texttt{--refine-every}, \texttt{--reset-every}, \texttt{--steps}, \texttt{--pose-opt}, and \texttt{--pose-lr}. Table \ref{tab:part3_args} gives the details for each argument.
+
+
+\begin{table}[h]
+\centering
+\caption{Part 3 arguments to vary}
+\label{tab:part3_args}
+
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lll}
+\hline
+Argument & Default & Effect \\
+\hline
+\texttt{--refine-every} $N$
+& 100
+& Frequency of Gaussian duplication, splitting, and pruning \\
+
+\texttt{--reset-every} $N$
+& 3000
+& Frequency of Gaussian opacity resets \\
+
+\texttt{--steps} $N$
+& 7000
+& Total number of training steps \\
+
+\texttt{--pose-opt}
+& Disabled
+& Enables optimization of camera-pose corrections \\
+
+\texttt{--pose-lr} $r$
+& $2 \times 10^{-5}$
+& Learning rate for camera-pose corrections \\
+\hline
+\end{tabular}%
+}
+\end{table}
+
+Table \ref{tab:part3} shows the results for different configurations. Pose optimisation alone already gives +0.71 dB. Raising its learning rate gives a little more, but the largest gain comes from also checking for Gaussians to split, duplicate or prune less often (every 200 steps instead of 100). Our best run, \texttt{p3\_best}, obtains a gain of +1.13 dB PSNR (more than the required +0.75 dB), which fulfills the project criterion. \texttt{python part3/check\_goal.py --baseline runs/p3\_base --mine runs/p3\_best} reports: baseline 17.06 dB, ours 18.19 dB, gain +1.13 dB, \texttt{GOAL REACHED}.
+
+\begin{table}[h]
+\centering
+\caption{Part 3 experimental results}
+\label{tab:part3}
+
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llrccccc}
+\hline
+Run & Settings & Steps & PSNR $\uparrow$ & $\Delta$ vs.\ baseline
+& SSIM $\uparrow$ & LPIPS $\downarrow$ & Gaussians \\
+\hline
+\texttt{p3\_base} & defaults & 7000 & 17.06 & --- & 0.436 & 0.840 & 105k \\
+\texttt{p3\_try1} & \texttt{--pose-opt}
+& 7000 & 17.77 & $+0.71$ & 0.448 & 0.820 & 109k \\
+\texttt{p3\_try2} & \texttt{--pose-opt --pose-lr 1e-4}
+& 7000 & 17.84 & $+0.78$ & 0.450 & \textbf{0.800} & 118k \\
+\textbf{\texttt{p3\_best}}
+& \textbf{\texttt{--pose-opt --refine-every 200}}
+& 7000 & \textbf{18.19} & \textbf{$+1.13$}
+& \textbf{0.456} & 0.808 & 90k \\
+\hline
+\end{tabular}%
+}
+\end{table}
+
+\section*{Part 4: a real robot}
+
+The baseline starts from 300,000 random points with random colours, and at 3000 steps it reaches an LPIPS of 0.622 on the second drive (\texttt{val\_pass2}). Its renders are blurry streaks, with floaters in the sky and the far field. The test views are up to about 1.5\,m away from the training path, and a random initialisation has no geometry there. Densification can only grow Gaussians where the training photos produce large gradients. Our approach therefore puts the drive-1 LiDAR into the model, first as the initialisation and then as a depth loss. We added one component at a time (Table \ref{tab:part4}), so that the effect of each can be measured.
+
+All the code is in \texttt{part4/}: \texttt{lidar.py} (LiDAR tools), \texttt{make\_init.py} (builds the initial point cloud) and a depth-loss option in \texttt{train.py} (\texttt{--depth-w}; off by default, so the default command still trains the baseline). Only \texttt{train\_front} and the drive-1 LiDAR are used for training. Our final run \texttt{p4\_mine} reaches an LPIPS of \textbf{0.488}, below the required 0.58. \texttt{python part4/check\_goal.py --baseline runs/p4\_base --mine runs/p4\_mine} reports: baseline 0.622, ours 0.488, \texttt{GOAL REACHED}. It is reproduced with:
+
+\begin{verbatim}
+python part4/make_init.py --sky 50000 \
+    --out runs/p4_init/init_lidar_sky.npz
+python part4/train.py --init file \
+    --init-file runs/p4_init/init_lidar_sky.npz \
+    --depth-w 0.1 --steps 7000 --out runs/p4_mine
+\end{verbatim}
+
+\begin{table}[h]
+\centering
+\caption{Part 4 experiments. Each row adds one change on top of all the rows above it (\texttt{val\_pass2}, 132 views; $\Delta$ is the change in LPIPS from the previous row; lower LPIPS is better).}
+\label{tab:part4}
+
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llrccccc}
+\hline
+Step & Run & Steps & LPIPS $\downarrow$ & $\Delta$ & PSNR $\uparrow$ & SSIM $\uparrow$ & Gaussians \\
+\hline
+Baseline (random init) & \texttt{p4\_base} & 3000 & 0.622 & --- & 15.75 & 0.620 & 283k \\
++ LiDAR init & \texttt{p4\_lidar} & 3000 & 0.537 & $-0.085$ & 15.95 & 0.600 & 612k \\
++ Sky dome & \texttt{p4\_lidar\_sky} & 3000 & 0.532 & $-0.005$ & 15.94 & 0.599 & 653k \\
++ LiDAR depth loss ($w = 0.1$) & \texttt{p4\_lidar\_sky\_depth} & 3000 & 0.517 & $-0.015$ & 16.26 & 0.603 & 668k \\
+3000 $\rightarrow$ 7000 steps & \textbf{\texttt{p4\_mine}} & 7000 & \textbf{0.488} & $-0.029$ & 16.19 & 0.594 & 910k \\
+\hline
+\end{tabular}%
+}
+\end{table}
+
+\subsection*{LiDAR init}
+\textbf{What.} We transform all 145 raw scans (3.23M returns) into the world frame. A point $p$ of scan $k$ goes to $Rp + t$, with $R, t$ from \texttt{world\_T\_lidar[k]}. We drop returns closer than 0.3\,m or farther than 60\,m. We then keep one point per 5\,cm voxel, which leaves 620,835 points. Each point is coloured from the training images: it is projected into every training view, and a coarse z-buffer (4$\times$4-pixel cells) discards points hidden behind nearer ones. Pixels of masked people are skipped, and the colours from the remaining views are averaged, weighted towards views that are closer to the point. The 572,381 points that at least one training view sees form the initial Gaussians, loaded with \texttt{--init file}. Before using the scans, we checked that the LiDAR projected into training images lines up with the ground, the hedges and the bus.
+
+\textbf{Why.} With the random init, training has to discover the geometry from photos taken along a single path, and it fails away from that path. The LiDAR measures the surfaces directly, including those that the second drive sees from its offset path. This was by far the largest gain: LPIPS fell from 0.622 to 0.537, which already meets the goal, and the renders went from streaks to recognisable hedges, trees, benches and the bus.
+
+\subsection*{Sky dome}
+\textbf{What.} We add 50,000 points on an upper hemisphere (elevation above $-5^\circ$) with a radius of 80\,m around the mean training-camera position. The scene scale is 15.3\,m. Each point takes the average colour of the pixels it projects to in every fourth training view; points that no view sees start sky-blue-grey.
+
+\textbf{Why.} The LiDAR returns nothing for the sky and little for distant buildings. The background is black, so those pixels have to be covered by Gaussians, which would otherwise be grown by densification from nearby points, as floaters. A far-away layer gives them a proper place. The gain is small ($-0.005$) because the sky covers only part of each image.
+
+\subsection*{LiDAR depth loss}
+\textbf{What.} For each training frame, we project the scans taken within $\pm$0.5\,s of the frame into its camera. A z-buffer test with 2$\times$2-pixel cells removes hidden points, and we drop points on masked pixels and points beyond 40\,m. This gives about 38k depth points per view, computed once before training. Through the \texttt{extra\_loss} callback we add the same inverse-depth L1 as in Part 2, evaluated at the LiDAR pixels $\Omega$:
+\[
+\mathcal{L}_{\text{depth}} = \frac{w}{|\Omega|}\sum_{(x,y)\in\Omega}\left|\frac{1}{\max\left(R_{x,y}/\max(\alpha_{x,y},10^{-6}),\,10^{-2}\right)} - \frac{1}{z_{x,y}}\right|.
+\]
+
+\textbf{Why.} The init puts Gaussians on the surfaces, but the photometric loss can still move them, and densification adds new ones without regard to geometry. The depth loss keeps the geometry metric throughout training. Unlike Part 2, the LiDAR depth is already metric, so no scale/shift alignment is needed. Inverse depth gives less weight to far points, whose depth is the least reliable. We use a small weight, $w = 0.1$: the LiDAR is sparse, a scan can be up to 0.2\,s away from the nearest image, and it also hits moving vehicles such as the passing bus. A light weight keeps the geometric prior without letting these errors outweigh the photos. The loss lowered LPIPS by 0.015 and raised PSNR by 0.31\,dB.
+
+\subsection*{Increase number of steps}
+The default of 3000 steps was chosen for the random-init baseline. With a good init, the extra steps go into sharpening detail: the number of Gaussians grows from 668k to 910k, and LPIPS falls from 0.517 to 0.488. PSNR and SSIM barely change, so the gain is mainly in sharpness, which LPIPS rewards. Training takes 489\,s on the T4, against 116\,s for the baseline.
+
+\end{document}

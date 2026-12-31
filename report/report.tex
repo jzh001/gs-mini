@@ -12,7 +12,7 @@
 
 \maketitle
 
-\paragraph{Hardware and software.} All results in this report were produced on Google Colab with an NVIDIA Tesla T4 GPU (15\,GB), Python 3.12.3, PyTorch 2.11.0 (CUDA 12.8) and the course's precompiled gsplat 1.5.3. Every command is the one given in the project README, run from \texttt{code/}.
+\paragraph{Hardware and software.} All results in this report were produced on Google Colab with an NVIDIA Tesla T4 GPU (15\,GB), Python 3.12.3, PyTorch 2.11.0 (CUDA 12.8) and the course's precompiled gsplat 1.5.3. In Parts 1--4, every command is the one given in the project README, run from \texttt{code/}. The extra credit also uses Open3D 0.20 and the navigation mini project's requirements.
 
 \section*{Part 1: Environment and Baseline}
 We set up the environment on Colab and ran \texttt{check\_setup.py}, which printed \texttt{Everything is set up!}. \texttt{gsmini/gs.py} contains the \texttt{Gaussians}, \texttt{render} and \texttt{Trainer} classes which are used to define and train the Gaussian Splatting model. The Gaussians' parameters are created from the initial points with the following code block:
@@ -38,7 +38,6 @@ self.strategy.step_post_backward(self.g.params, self.opts,
     self.state, step, r["info"], packed=False)
 \end{verbatim}
 
-% TODO: replace part1.png and the link below with the T4 model (results_colab_t4/runs/p1_base/splat.ply)
 Figure \ref{fig:part1} shows a screenshot of the Gaussian Splatting. For the full visualization, see \texttt{https://superspl.at/scene/5c4d68e0}. We also rendered a fly-through video with \texttt{part1/render\_video.py --frames 120}.
 
 
@@ -257,5 +256,62 @@ Baseline (random init) & \texttt{p4\_base} & 3000 & 0.622 & --- & 15.75 & 0.620 
 
 \subsection*{Increase number of steps}
 The default of 3000 steps was chosen for the random-init baseline. With a good init, the extra steps go into sharpening detail: the number of Gaussians grows from 668k to 910k, and LPIPS falls from 0.517 to 0.488. PSNR and SSIM barely change, so the gain is mainly in sharpness, which LPIPS rewards. Training takes 489\,s on the T4, against 116\,s for the baseline.
+
+\section*{Extra Credit}
+\sloppy
+We scanned a curving concrete path between buildings, built a 3DGS model of it, and drove the navigation mini project's robot in it. The scripts are in \texttt{code/extra\_credit/}, and the driving video is \texttt{extra\_credit/robot\_driving.mp4}.
+
+\paragraph{Scan.} We recorded the path with the Stray Scanner app on an iPhone Pro. The app saves the video (1920$\times$1440, 60\,fps), ARKit's pose and intrinsics for every frame, and the LiDAR depth (256$\times$192) with a confidence map. The path is about 21\,m long and climbs about 0.9\,m. It was recorded in one 32\,s walk with the phone held level, in landscape. A first attempt, with the phone pitched 25$^\circ$ down, never saw the region 10--30$^\circ$ above the horizon, which the robot's level camera sees. The robot's view then showed an untrained grey band, so we re-recorded the path.
+
+\paragraph{Reconstruction.} \texttt{stray\_to\_scene.py} converts the recording into the gsmini scene format. It keeps every third frame (613 frames at 960$\times$720) and moves the poses into a z-up world in metres. It also saves each frame's LiDAR depth, keeping only high-confidence pixels. The initial point cloud is the LiDAR depth of every other kept frame, back-projected and coloured, with one point per 2\,cm voxel (468k points). \texttt{train\_scan.py} then trains with our Part 4 approach: LiDAR initialisation plus a sky dome of 30k points, and the inverse-depth L1 with $w=0.1$, here on the dense LiDAR depth of each frame. We use degree-0 colour, because the simulator renders only that. After 7000 steps the model has 1.08M Gaussians (381\,s). Table~\ref{tab:ec} compares the two recordings on the held-out frames (every eighth frame).
+
+\begin{table}[h]
+\centering
+\caption{Extra credit: 3DGS of our own scans (held-out frames)}
+\label{tab:ec}
+\begin{tabular}{lcccc}
+\hline
+Recording & PSNR $\uparrow$ & SSIM $\uparrow$ & LPIPS $\downarrow$ & Gaussians \\
+\hline
+First (pitched down; 63 views) & 19.18 & 0.366 & 0.668 & 731k \\
+Final (level; 77 views) & \textbf{19.76} & \textbf{0.526} & \textbf{0.477} & 1.08M \\
+\hline
+\end{tabular}
+\end{table}
+
+\paragraph{Simulator scene.} The simulator needs a collision mesh, a grid with the ground height and the walkable sidewalk, and routes. \texttt{build\_sim\_scene.py} builds all three:
+\begin{itemize}
+    \item \textbf{Mesh.} The LiDAR depth of all frames is fused into a TSDF (Open3D, 3\,cm voxels) to give the collision mesh.
+    \item \textbf{Grid.} On a 10\,cm grid, the ground height is the median height of the upward-facing mesh vertices in each cell. Cells count as walkable when their colour is concrete (bright and unsaturated) and they are connected to the path we walked. Cells with anything 0.15--1.0\,m above the ground, such as the benches, are removed.
+    \item \textbf{Routes.} Along our path, every 0.5\,m, we take the point of the sidewalk's cross-section that is farthest from its edges and obstacles. These points form three routes: the whole path (15.1\,m) and its first and second parts (9.0\,m and 9.1\,m).
+\end{itemize}
+Every route point passes the simulator's own collision and sidewalk tests. The benchmark file uses the course's camera settings.
+
+\paragraph{Driving.} We ran the nav project's \texttt{evaluate.py} and \texttt{code/policy.py} unmodified, with the pretrained ViNT (\texttt{vint.pt}):
+\begin{verbatim}
+python evaluate.py --root <scene root> --benchmark ec \
+    --policy code/policy.py --save_video <folder>
+\end{verbatim}
+Figure~\ref{fig:ec} shows frames from the drive.
+\begin{itemize}
+    \item The robot reached the goal on the 9.0\,m route.
+    \item On the other two routes it steered left, away from the route, and the robot's box touched the low plants at the left edge of the path after 0.9\,m and 1.6\,m, which counts as a collision.
+\end{itemize}
+That is a score of 33.3 (1 of 3). For comparison, the same pretrained model scores 9.4 on the course's \texttt{dev} benchmark (53 episodes, collision rate 41.5\%), so our scene is not harder for it than the course scenes. The 3DGS model and the raw scan are linked in \texttt{extra\_credit/extra\_credit\_links.txt}.
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=\linewidth]{ec_drive.jpg}
+    \caption{The robot's camera in our scanned scene on the successful route (every 1.25\,s, left to right, top to bottom). The goal image is in the top-right corner. The overlay shows the route (white), ViNT's predicted trajectory (green) and the commanded arc (orange).}
+    \label{fig:ec}
+\end{figure}
+
+\section*{Use of AI}
+We used Claude Opus 5.5 (medium effort) through Claude Code to help write and debug code, run the experiments and improve the writing of this report.
+
+\section*{References}
+\begin{itemize}
+    \item The project code (\texttt{gsmini}, the training scripts and the checks) and the navigation mini project (the SidewalkBench-GS simulator and the pretrained ViNT model) are from the course repository: \texttt{https://github.com/UCLAdeepvision/CS163-Projects-2026Fall}.
+\end{itemize}
 
 \end{document}
